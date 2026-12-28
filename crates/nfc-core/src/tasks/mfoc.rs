@@ -844,7 +844,6 @@ mod tests {
     #[test]
     fn take_uid_marker_at_end_does_not_panic() {
         assert_eq!(take_uid(MARKER_UID_NFCID), None);
-        assert_eq!(take_uid(&format!("{MARKER_UID_NFCID}")), None);
     }
 
     #[test]
