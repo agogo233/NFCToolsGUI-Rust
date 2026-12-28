@@ -622,7 +622,9 @@ mod tests {
         assert_eq!(s.len(), 5);
         assert!(check(&s).unwrap().is_empty());
         let keys = key_dict(&s);
-        assert_eq!(keys.len(), 5 * 2);
+        // 5 扇区的 KeyA/KeyB 都相同（ff*6），key_dict 去重后只留 1 个。
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0], "ffffffffffff");
     }
 
     #[test]

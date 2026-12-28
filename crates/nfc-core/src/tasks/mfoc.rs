@@ -850,8 +850,10 @@ mod tests {
     fn scan_uid_rolling_marker_at_chunk_end_does_not_panic() {
         let mut buf = String::new();
         assert_eq!(scan_uid_rolling(&mut buf, MARKER_UID_NFCID), None);
+        // 真实 mfoc 输出是 `UID (NFCID1): a1b2c3d4`（冒号后一个空格），
+        // take_uid 的 SKIP=14 按「标记(13)+分隔空格(1)」跳过，故带前导空格。
         assert_eq!(
-            scan_uid_rolling(&mut buf, "a1b2c3d4\n"),
+            scan_uid_rolling(&mut buf, " a1b2c3d4\n"),
             Some("a1b2c3d4".to_string())
         );
     }
