@@ -3908,7 +3908,10 @@ fn c_timer_idle_gap_no_jump() -> Result<(), String> {
         return Err("状态为 Running 时计时器应启动".into());
     }
     if app.timer_second != 0 {
-        return Err(format!("空闲后启动任务应从零计时，实际 {timer_second}s"));
+        return Err(format!(
+            "空闲后启动任务应从零计时，实际 {}s",
+            app.timer_second
+        ));
     }
     Ok(())
 }

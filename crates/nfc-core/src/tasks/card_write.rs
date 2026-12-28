@@ -770,7 +770,7 @@ mod tests {
         std::fs::write(&p, vec![0x5a; 32]).unwrap();
         let mut s = AppState::new();
         let mut dlg = crate::dialogs::MockDialog::new().with_confirm(true);
-        let e = prepare_write_uid(&mut s, &paths, &mut dlg, Some(p), Some("AB".repeat(16)))
+        let e = prepare_write_uid(&mut s, &paths, &mut dlg, Some(p), Some(&"AB".repeat(16)))
             .unwrap_err();
         assert_eq!(
             e,

@@ -16,7 +16,7 @@ use egui::{Align, Frame, Layout, RichText, ScrollArea, Sense, Ui};
 use nfc_core::engine::{Action, Engine};
 use nfc_core::i18n::t;
 use nfc_core::serial::{DEVICE_NONE, DEVICE_PREFIX};
-use nfc_core::state::{AppState, DeviceState, Event, EventKind, Indicator};
+use nfc_core::state::{AppState, DeviceState, Event, EventKind};
 use nfc_core::theme::Theme;
 
 use crate::dialogs_host::{self, DialogHost};
