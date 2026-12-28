@@ -77,6 +77,9 @@ impl SectorBlock {
 /// 短时都**不改动**原内容并返回 `false`——调用方据此终止写回，绝不拿残缺数据
 /// 去整卡写入。
 pub fn patch_data_block(dump: &mut [u8], block0: &str, target: SectorBlock) -> bool {
+    if !target.is_valid() {
+        return false;
+    }
     if block0.len() != BLOCK_SIZE * 2 {
         return false;
     }

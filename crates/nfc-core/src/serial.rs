@@ -193,6 +193,23 @@ pub fn judge_connect(text: &str) -> Option<bool> {
     }
 }
 
+/// 只在本次新增 / 跨边界完成的标记上判定连接。
+///
+/// `prev_len` 是追加当前 chunk 前的累计长度。已判过的旧标记不会反复触发；
+/// 后到的新标记仍可覆盖先前的结论（opened → unable / unable → opened）。
+fn judge_connect_new(text: &str, prev_len: usize) -> Option<bool> {
+    let mut best: Option<(usize, bool)> = None;
+    for (marker, value) in [(MARKER_OPENED, true), (MARKER_UNABLE, false)] {
+        if let Some(pos) = text.rfind(marker) {
+            let end = pos + marker.len();
+            if end > prev_len && (best.is_none() || end > best.unwrap().0) {
+                best = Some((end, value));
+            }
+        }
+    }
+    best.map(|(_, value)| value)
+}
+
 /// `nfc-list` 连接流程。对标原版 `conn-usb-devices` + `setNFCConfig`：
 /// `begin` 写配置并启动，`pump` 逐块判定，`finish` 收尾。
 ///
@@ -308,11 +325,12 @@ impl ConnectFlow {
     pub fn pump(&mut self, runner: &mut dyn ToolRunner, emit: &mut dyn FnMut(Event)) {
         runner.pump(&mut |c: &Chunk| {
             emit(Event::Log(c.text.clone()));
+            let prev_len = self.output.len();
             self.output.push_str(&c.text);
             // 两个标记各自独立判定、与到达顺序无关：任一命中即可定论，
             // **后到的那个仍会覆盖**——这正是原版两个回调的语义。
-            // 只看本块文本，不重扫历史，避免重复打结论日志。
-            if let Some(v) = judge_connect(&c.text) {
+            // 用累计输出 + 新增长度，避免跨块标记被漏判。
+            if let Some(v) = judge_connect_new(&self.output, prev_len) {
                 if self.connected != Some(v) {
                     emit(Event::Log(format!(
                         "\n*** {} ***\n",
@@ -633,6 +651,28 @@ mod tests {
             judge_connect(&format!("{MARKER_UNABLE}\n{MARKER_OPENED}")),
             Some(true)
         );
+    }
+
+    #[test]
+    fn judge_connect_new_only_accepts_newly_completed_markers() {
+        let full = format!("{MARKER_OPENED}\n");
+        let prev_len = full.len();
+        // 旧标记已经完成，不能再次定论。
+        assert_eq!(judge_connect_new(&full, prev_len), None);
+        // 标记跨块完成：前一段是 partial，后一段补齐。
+        let partial = "NFC device: NFC_";
+        assert_eq!(judge_connect_new(partial, 0), None);
+        let text = format!("{partial}Device opened");
+        assert_eq!(judge_connect_new(&text, partial.len()), Some(true));
+    }
+
+    #[test]
+    fn judge_connect_new_later_marker_overrides_earlier_verdict() {
+        let opened = format!("{MARKER_OPENED}\n");
+        let text = format!("{opened}{MARKER_UNABLE}\n");
+        assert_eq!(judge_connect_new(&text, opened.len()), Some(false));
+        let text2 = format!("{text}{MARKER_OPENED}\n");
+        assert_eq!(judge_connect_new(&text2, text.len()), Some(true));
     }
 
     // ---------- write_nfc_config ----------

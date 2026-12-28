@@ -269,6 +269,8 @@ pub struct AppState {
     /// 引导。区别于 `current_uid=None`（那也可能是「从未读卡」的初始态）。
     /// 读卡 / 读卡号成功时复位。
     pub card_lost: bool,
+    /// 待 UI 消费的一次性引导（core 不直接改 UI，只能暂存给 `NfcApp::tick`）。
+    pub pending_guidance: Option<(String, Vec<(&'static str, String)>)>,
 }
 
 impl AppState {
@@ -341,14 +343,21 @@ impl AppState {
             Event::CardContextInvalidated => {
                 self.current_uid = None;
                 self.card_lost = true;
+                self.phw.block0 = None;
+                self.pending_guidance = None;
             }
             // UI 主动发起或仅供渲染，不落状态
-            Event::Guidance { .. }
-            | Event::BinaryData { .. }
+            Event::Guidance { text, buttons } => self.pending_guidance = Some((text, buttons)),
+            Event::BinaryData { .. }
             | Event::DictFileName(_)
             | Event::HardNestedConfig(_)
             | Event::DictTestConfig(_) => {}
         }
+    }
+
+    /// 取走本帧待消费的引导（取一次即清空）。
+    pub fn take_pending_guidance(&mut self) -> Option<(String, Vec<(&'static str, String)>)> {
+        self.pending_guidance.take()
     }
 
     /// 追加事件条目，超过 `EVENT_LIMIT` 时逐出最旧。
@@ -937,6 +946,35 @@ mod tests {
         assert!(s.dump_history.is_empty());
         assert!(s.hard_nested_task.config.is_none());
         assert!(s.log_buffer.is_empty());
+        assert_eq!(
+            s.pending_guidance,
+            Some((
+                "检测到未知密钥".to_string(),
+                vec![("hard-nested", "破解".to_string())]
+            ))
+        );
+        assert_eq!(
+            s.take_pending_guidance(),
+            Some((
+                "检测到未知密钥".to_string(),
+                vec![("hard-nested", "破解".to_string())]
+            ))
+        );
+        assert!(s.take_pending_guidance().is_none());
+    }
+
+    #[test]
+    fn card_context_invalidated_clears_phw_and_guidance() {
+        let mut s = AppState::new();
+        s.pending_guidance = Some(("t".into(), Vec::new()));
+        s.phw.block0 = Some("00".into());
+        s.current_uid = Some("00000000".into());
+        s.card_lost = false;
+        s.apply(Event::CardContextInvalidated);
+        assert!(s.card_lost);
+        assert!(s.current_uid.is_none());
+        assert!(s.phw.block0.is_none());
+        assert!(s.pending_guidance.is_none());
     }
 
     #[test]

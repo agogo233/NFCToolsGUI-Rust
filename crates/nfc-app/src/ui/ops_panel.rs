@@ -344,7 +344,7 @@ fn action_button(ui: &mut Ui, app: &mut NfcApp, b: &BtnDef, icon_mode: bool) {
         } else {
             resp.on_disabled_hover_text(reason)
         };
-        if resp.clicked() {
+        if enabled && resp.clicked() {
             app.exec(b.action, None);
         }
         return;

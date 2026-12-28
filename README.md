@@ -109,7 +109,7 @@ cargo run -p nfc-app --release
 
 ```bash
 cargo run -p nfc-core -- --selftest   # 14 项核心行为
-cargo run -p nfc-app  -- --selftest   # 107 项界面 + 接线（S8 主窗口 + S9 面板 + S10 三面板 + S11 接线 + S13 设备层，S14/S18/S19 另增，界面改版 + 体验优化 + 编辑器合并 + 编辑器失败可见 3）
+cargo run -p nfc-app  -- --selftest   # 121 项界面 + 接线（S8~S19 + 界面改版 + 体验优化 + 编辑器合并 + 编辑器失败可见 3 + 跨卡误写防护 P0~P3 7 + 宽档编辑器视口 1 + 写卡安全加固 3 + 审计修复 3）
 ```
 
 ### 平台依赖
@@ -125,7 +125,7 @@ cargo run -p nfc-app  -- --selftest   # 107 项界面 + 接线（S8 主窗口 + 
 cargo test --workspace          # 600+ 项（含 15 项真实 C 工具测试——缺 framework/bin 时自动跳过；6 项原版解析套件）
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
-python3 tools/verify_parity.py  # 807 项静态门禁（parity 表 / 接线守卫）
+python3 tools/verify_parity.py  # 858 项静态门禁（parity 表 / 接线守卫 / 审计修复守卫）
 ```
 
 `tools/verify_parity.py` 把关键不变量钉在源码文本上——它会核对

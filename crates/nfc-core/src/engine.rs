@@ -53,6 +53,8 @@ pub enum Action {
     },
     /// 删除若干 dump（`delete-dump`）。确认框由 app 层负责。
     DeleteDumps(Vec<String>),
+    /// `write-ufuid-uid` 的增强载荷：已确认的源文件路径 + 确认时展示的 block0。
+    WriteUid { dump: String, block0: String },
 }
 
 /// `readICThenExec` 的第二段：备份成功后接着要跑的命令。
@@ -352,6 +354,7 @@ impl Engine {
                 "\n{}\n",
                 crate::i18n::t("log_msg_not_saved")
             )));
+            self.hn.after_save();
             self.hn_idle(state);
             return;
         };
@@ -372,6 +375,7 @@ impl Engine {
                 )));
             }
         }
+        self.hn.after_save();
         self.hn_idle(state);
     }
 
@@ -414,8 +418,16 @@ impl Engine {
         match action {
             Action::ScanUsb => self.scan(state),
             Action::ConnUsb(dev) => self.connect(state, paths, &dev),
-            Action::Plain(n) => self.plain(n, None, state, paths, dialog),
-            Action::WithArg(n, arg) => self.plain(n, Some(arg), state, paths, dialog),
+            Action::Plain(n) => self.plain(n, None, None, state, paths, dialog),
+            Action::WithArg(n, arg) => self.plain(n, Some(arg), None, state, paths, dialog),
+            Action::WriteUid { dump, block0 } => self.plain(
+                "write-ufuid-uid",
+                Some(dump),
+                Some(block0.as_str()),
+                state,
+                paths,
+                dialog,
+            ),
             Action::HardNestedConfig(cfg) => self.hard_nested(state, paths, &cfg),
             Action::DictTestConfig(cfg) => self.dict_test(state, &cfg),
             Action::SaveDump { .. } => {
@@ -551,6 +563,7 @@ impl Engine {
         &mut self,
         name: &'static str,
         arg: Option<String>,
+        expected_block0: Option<&str>,
         state: &mut AppState,
         paths: &Paths,
         dialog: &mut dyn DialogProvider,
@@ -592,9 +605,13 @@ impl Engine {
             }
             "cancel-task" => {
                 self.runner.kill();
+                let cuid_running = self.running.as_ref().is_some_and(|r| r.cuid);
                 self.running = None;
                 state.is_running_task = false;
                 state.progress = None;
+                if cuid_running {
+                    let _ = std::fs::remove_file(paths.cuid_keyfile());
+                }
                 // 复位 HardNested 状态机与本轮上下文：否则取消后
                 // `hard_nested_task.phase` 残留 `Collecting`/`Cracking`，与「空闲」
                 // 相悖。虽下次 begin 会重置，但取消当刻的 UI 快照不该显示「破解中」。
@@ -741,11 +758,16 @@ impl Engine {
                     Some(a) if !a.is_empty() => PathBuf::from(a),
                     _ => return Ok(()),
                 };
-                let hex =
-                    match tasks::card_write::prepare_write_uid(state, paths, dialog, Some(path)) {
-                        Ok(h) => h,
-                        Err(_) => return Ok(()),
-                    };
+                let hex = match tasks::card_write::prepare_write_uid(
+                    state,
+                    paths,
+                    dialog,
+                    Some(path),
+                    expected_block0,
+                ) {
+                    Ok(h) => h,
+                    Err(_) => return Ok(()),
+                };
                 self.launch(
                     "nfc-mfsetuid",
                     &tasks::card_write::mfsetuid_args(&hex),
@@ -910,6 +932,18 @@ impl Engine {
             )));
             return Ok(());
         };
+        if !tasks::card_write::block0_matches_current_uid(state, &block0) {
+            state.phw.block0 = None;
+            state.apply(Event::Log(format!(
+                "\n{}\n",
+                crate::i18n::t("log_msg_card_read_failed")
+            )));
+            state.apply(Event::Status {
+                text: crate::i18n::t("indicator_error"),
+                indicator: Indicator::Error,
+            });
+            return Ok(());
+        }
         // 安全闸：BCC 不自洽的 block0 写入会直接砖卡。`nfc-mfsetuid` 侧默认
         // 拒绝（不加 `-f`），此处提前拦下并落明确日志，避免用户在不知道
         // 卡号校验位有问题的情况下授权写入。
@@ -960,6 +994,18 @@ impl Engine {
             sector: state.phw.sector,
             block: state.phw.block,
         };
+        if !tasks::card_write::block0_matches_current_uid(state, &block0) {
+            state.phw.block0 = None;
+            state.apply(Event::Log(format!(
+                "\n{}\n",
+                crate::i18n::t("log_msg_card_read_failed")
+            )));
+            state.apply(Event::Status {
+                text: crate::i18n::t("indicator_error"),
+                indicator: Indicator::Error,
+            });
+            return Ok(());
+        }
         if !target.is_valid() {
             state.apply(Event::Log(format!(
                 "\n{}\n",
@@ -1248,6 +1294,9 @@ impl Engine {
 
     /// HardNested 收工：置空闲 + 记「运行完毕」。原版 `printExitLog(0)`。
     fn hn_idle(&mut self, state: &mut AppState) {
+        self.hn_cfg = None;
+        self.hn_round = tasks::hard_nested::RoundContext::default();
+        self.hn_saving = false;
         self.hn.sync(state);
         state.apply(Event::Status {
             text: crate::i18n::t("indicator_free"),
@@ -1466,10 +1515,19 @@ impl Engine {
                         "\n{}\n",
                         crate::i18n::t("log_msg_card_read_failed")
                     )));
+                    state.apply(Event::Status {
+                        text: crate::i18n::t("indicator_error"),
+                        indicator: Indicator::Error,
+                    });
                     return Ok(());
                 }
             };
             if std::fs::write(&keyfile, &bytes).is_err() {
+                let _ = std::fs::remove_file(&keyfile);
+                state.apply(Event::Log(format!(
+                    "\n{}\n",
+                    crate::i18n::t("log_msh_save_failed")
+                )));
                 state.apply(Event::Status {
                     text: crate::i18n::t("indicator_error"),
                     indicator: Indicator::Error,
@@ -1483,7 +1541,7 @@ impl Engine {
             )));
             let src = next.args.get(3).cloned().unwrap_or_default();
             let args = tasks::card_write::cuid_write_args(std::path::Path::new(&src), &keyfile);
-            return self.launch(
+            if let Err(e) = self.launch(
                 next.tool,
                 &args,
                 state,
@@ -1496,7 +1554,12 @@ impl Engine {
                     cuid: true,
                     ..Running::default()
                 },
-            );
+            ) {
+                // 第二段没能启动：临时 CUID 密钥文件不应留在工作区。
+                let _ = std::fs::remove_file(&keyfile);
+                return Err(e);
+            }
+            return Ok(());
         }
         self.launch(
             next.tool,
@@ -1712,6 +1775,12 @@ impl Engine {
         // 非 0 退出即中止本轮。原版 `exec` 会 reject（execUtils.js:51-52），
         // 挂在后面的 `.then()` 不执行，故不推进状态机。
         if let Err(e) = exit.result() {
+            // 失败时把状态机复位到空闲：否则 phase 会停在 Collecting /
+            // Cracking，下一帧 UI 仍显示“破解中 / 采集中”。
+            self.hn = tasks::hard_nested::HardNestedRunner::new();
+            self.hn_cfg = None;
+            self.hn_round = tasks::hard_nested::RoundContext::default();
+            self.hn_saving = false;
             self.hn.sync(state);
             state.apply(Event::Status {
                 text: crate::i18n::t("indicator_error"),
@@ -1767,21 +1836,34 @@ impl Engine {
                 // 会在 known 不变时反复瞄准同一个目标，若把重复命中算作进展，
                 // 状态机会永远循环。只有真拿到新密钥才算推进。
                 let mut found_key = false;
+                let mut key_saved = false;
                 if let Some(mut c) = run.crypto {
                     c.flush();
                     if let Some(key) = c.take() {
-                        found_key = crate::model::keys::save_keys(paths, &[key])
-                            .map(|fresh| !fresh.is_empty())
-                            .unwrap_or(false);
+                        match crate::model::keys::save_keys(paths, &[key]) {
+                            Ok(fresh) => {
+                                key_saved = true;
+                                found_key = !fresh.is_empty();
+                            }
+                            Err(e) => {
+                                state.apply(Event::Log(format!(
+                                    "\n{}: {e}\n",
+                                    crate::i18n::t("log_msh_save_failed")
+                                )));
+                            }
+                        }
                     }
                 }
-                // 命中的扇区/类型在 unknown 里**任意位置**移除（command.js:347
-                // 原为只比队首，S18 F1 修正为按值移除，乱序命中不再丢密钥）
-                if let (Some(s), Some(k)) = (self.hn_round.sector, self.hn_round.key_type) {
-                    let mut list = to_unknown(&state.unknown_key_info);
-                    if tasks::hard_nested::remove_unknown(&mut list, s, k) {
-                        state.unknown_key_info =
-                            list.iter().map(|u| (u.sector, u.key_type)).collect();
+                // 只有真正保存成功才允许从 unknown 移除：未解析出密钥、保存
+                // 失败都不应把「未知」改写成「已解密」，否则 autoRun 的
+                // 「无进展就停」兜底会被假的进度骗过。
+                if key_saved {
+                    if let (Some(s), Some(k)) = (self.hn_round.sector, self.hn_round.key_type) {
+                        let mut list = to_unknown(&state.unknown_key_info);
+                        if tasks::hard_nested::remove_unknown(&mut list, s, k) {
+                            state.unknown_key_info =
+                                list.iter().map(|u| (u.sector, u.key_type)).collect();
+                        }
                     }
                 }
                 // autoRun 下一轮的配置要从**当前的** known/unknown 重建
@@ -1891,13 +1973,23 @@ impl Engine {
             if let Some(mut c) = run.crypto.take() {
                 c.flush();
                 if let Some(key) = c.take() {
-                    let _ = tasks::dict_test::report_found_key(state, &key, paths);
-                    // 按 (扇区, 类型) 在 unknown 任意位置移除（S18 F1 同款语义）
-                    if let Some((sector, kt)) = run.dict_target {
-                        let mut list = to_unknown(&state.unknown_key_info);
-                        if tasks::hard_nested::remove_unknown(&mut list, sector, kt) {
-                            state.unknown_key_info =
-                                list.iter().map(|u| (u.sector, u.key_type)).collect();
+                    match tasks::dict_test::report_found_key(state, &key, paths) {
+                        Ok(_) => {
+                            // 密钥保存成功（或已是默认/重复密钥）才移除对应
+                            // unknown；写盘失败时保留它，用户可重跑字典。
+                            if let Some((sector, kt)) = run.dict_target {
+                                let mut list = to_unknown(&state.unknown_key_info);
+                                if tasks::hard_nested::remove_unknown(&mut list, sector, kt) {
+                                    state.unknown_key_info =
+                                        list.iter().map(|u| (u.sector, u.key_type)).collect();
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            state.apply(Event::Log(format!(
+                                "\n{}: {e}\n",
+                                crate::i18n::t("log_msh_save_failed")
+                            )));
                         }
                     }
                 }
@@ -1998,12 +2090,15 @@ impl Engine {
                     // （含 block0）；普通写/格式化走小写 `w`/`f` 跳过 block0。
                     // 判据唯一实现在 `BlockStatsParser::is_write_complete`；
                     // 无完成行（None）时按退出码兜底。
-                    let complete = match stats {
+                    // 只有退出码为 0 且统计完整（或无统计）才算成功：
+                    // 统计完成但非 0 退出（工具异常 / 被终止）时仍保留备份。
+                    let stats_complete = match stats {
                         Some((w, t)) if t >= 1 => {
                             BlockStatsParser::is_write_complete((w, t), run.cuid)
                         }
-                        _ => exit.code == Some(0),
+                        _ => true,
                     };
+                    let complete = exit.code == Some(0) && stats_complete;
                     if complete {
                         tasks::card_write::report_write_result(state, exit.code);
                         if run.remove_temp {
@@ -2054,7 +2149,16 @@ impl Engine {
                         // 硬闸兜底）。
                         state.card_lost = false;
                         if let Some(uid) = run.uid.as_deref() {
-                            state.current_uid = Some(tasks::card_write::uid_cmp_hex(uid));
+                            let new_uid = tasks::card_write::uid_cmp_hex(uid);
+                            if state
+                                .phw
+                                .block0
+                                .as_deref()
+                                .is_some_and(|b| tasks::card_write::uid_cmp_hex(b) != new_uid)
+                            {
+                                state.phw.block0 = None;
+                            }
+                            state.current_uid = Some(new_uid);
                         }
                     } else {
                         // 空产物：没读到卡内容 → 当前卡身份不可知，复位上下文
@@ -3712,6 +3816,33 @@ mod tests {
         assert!(keys.contains("deadbeef1234"), "命中的密钥未落盘: {keys:?}");
     }
 
+    /// 破解未解出密钥时，unknown 不得被误移除（否则 autoRun 会把“失败”当成进展）。
+    #[test]
+    fn hard_nested_crack_without_key_keeps_unknown() {
+        let (_d, p) = paths("hn-nokey");
+        let mut e = Engine::new(Box::new(
+            MockToolRunner::new(vec![Chunk::stdout("no key found\n")]).with_exit(Some(0)),
+        ));
+        let mut st = hn_state(&[(1, crate::model::keys::KeyType::A)]);
+        let mut dlg = MockDialog::new();
+        e.dispatch(
+            Action::HardNestedConfig(Box::new(hn_cfg(false, false))),
+            &mut st,
+            &p,
+            &mut dlg,
+        )
+        .unwrap();
+        run_to_end(&mut e, &mut st, &p, 3);
+        for _ in 0..3 {
+            e.pump(&mut st, &p);
+        }
+        assert_eq!(
+            st.unknown_key_info.len(),
+            1,
+            "未解出密钥时 unknown 仍应保留"
+        );
+    }
+
     /// 工具非 0 退出 → 不推进状态机（原版 exec 会 reject）。
     #[test]
     fn hard_nested_nonzero_exit_does_not_advance() {
@@ -3892,6 +4023,37 @@ mod tests {
     }
 
     /// S17：写卡**部分**成功（60/64）→ 保留 temp + 报「写卡失败」+「写入不完整」。
+    #[test]
+    fn write_ic_complete_stats_but_nonzero_exit_keeps_temp() {
+        let (_d, p) = paths("write-complete-nonzero");
+        std::fs::write(p.dumpfiles_dir().join("a.mfd"), vec![0x5a; 64]).unwrap();
+        let mut e = Engine::new(Box::new(
+            MockToolRunner::new(vec![])
+                .with_scripts(vec![
+                    vec![],
+                    vec![Chunk::stdout("Done, 63 of 64 blocks written.\n")],
+                ])
+                .with_exits(vec![Some(0), Some(1)]),
+        ));
+        let mut st = connected();
+        let mut dlg = MockDialog::new().with_confirm(true);
+        e.dispatch(
+            Action::WithArg("write-IC", "a.mfd".into()),
+            &mut st,
+            &p,
+            &mut dlg,
+        )
+        .unwrap();
+        std::fs::write(p.temp_mfd(), vec![0x5a; 64]).unwrap();
+        run_to_end(&mut e, &mut st, &p, 6);
+        assert!(
+            st.log_buffer.contains("写卡失败"),
+            "退出码非 0 时不能报成功，实际: {}",
+            st.log_buffer
+        );
+        assert!(p.temp_mfd().exists(), "退出码非 0 时必须保留备份");
+    }
+
     #[test]
     fn write_ic_partial_write_keeps_temp_and_reports_failure() {
         let (_d, p) = paths("write-partial");
@@ -4102,6 +4264,29 @@ mod tests {
         assert_eq!(dlg.confirm_calls(), 0);
         assert!(!e.is_running());
         assert!(st.log_buffer.contains("转储文件太短"));
+    }
+
+    /// 写 UID 确认一致性：确认后源文件被替换（block0 与确认时不同）必须中止。
+    #[test]
+    fn write_uid_rejects_changed_source_after_confirm() {
+        let (_d, p) = paths("uid-changed");
+        std::fs::write(p.dumpfiles_dir().join("u.mfd"), vec![0x11; 32]).unwrap();
+        let mut e = Engine::new(Box::new(MockToolRunner::new(vec![])));
+        let mut st = connected();
+        let mut dlg = MockDialog::new().with_confirm(true);
+        let path = p.dumpfiles_dir().join("u.mfd").display().to_string();
+        e.dispatch(
+            Action::WriteUid {
+                dump: path,
+                block0: "22".repeat(16),
+            },
+            &mut st,
+            &p,
+            &mut dlg,
+        )
+        .unwrap();
+        assert!(!e.is_running(), "源文件变化时不得启动写 UID");
+        assert!(st.log_buffer.contains("变化"), "实际: {}", st.log_buffer);
     }
 
     /// 成功退出后状态必须落回「空闲」——原版 `printExitLog(0)` 对所有工具

@@ -198,6 +198,13 @@ pub fn run() -> eframe::Result {
             "写入转储取消清快照副本",
             c_editor_write_cancel_removes_snapshot,
         ),
+        // ── 审计修复批次：事件/计时/卡片上下文 ──
+        ("引擎引导经 tick 到达 UI", c_engine_guidance_reaches_ui),
+        ("空闲后启动任务计时不跳秒", c_timer_idle_gap_no_jump),
+        (
+            "失卡无档案也清引导",
+            c_card_lost_clears_guidance_without_snapshot,
+        ),
     ];
 
     let total = cases.len();
@@ -3144,7 +3151,8 @@ fn c_write_uid_shows_block0() -> Result<(), String> {
     // 载荷必须是**完整路径**——engine 的 prepare_write_uid 拿它去读文件，
     // 传相对路径会因 CWD 不同而读不到（曾踩过这个坑）。
     match &c.kind {
-        ConfirmKind::WriteUid { dump } if dump == &p.to_string_lossy() => {}
+        ConfirmKind::WriteUid { dump, block0 }
+            if dump == &p.to_string_lossy() && block0 == &want => {}
         other => return Err(format!("载荷不是完整路径: {other:?}")),
     }
     // B6：写 UFUID 同样须挂随机码门槛
@@ -3864,6 +3872,58 @@ fn c_editor_write_cancel_removes_snapshot() -> Result<(), String> {
     let _ = app.on_confirm_result(c2, true);
     if !snap2.exists() {
         return Err("批准后快照副本应保留".into());
+    }
+    Ok(())
+}
+
+fn c_engine_guidance_reaches_ui() -> Result<(), String> {
+    let mut app = NfcApp::new(nfc_core::state::AppState::new());
+    app.state.apply(nfc_core::state::Event::Guidance {
+        text: "检测到未知密钥".into(),
+        buttons: vec![("hard-nested", "破解".into())],
+    });
+    app.tick();
+    let Some((text, _buttons)) = app.guidance.as_ref() else {
+        return Err("引擎产生的引导条未进入 UI 状态".into());
+    };
+    if text != "检测到未知密钥" {
+        return Err("引导条文案不符".into());
+    }
+    if app.state.take_pending_guidance().is_some() {
+        return Err("引导条被重复消费".into());
+    }
+    Ok(())
+}
+
+fn c_timer_idle_gap_no_jump() -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    let mut app = NfcApp::new(nfc_core::state::AppState::new());
+    app.set_last_tick_for_test(Instant::now() - Duration::from_secs(10));
+    app.state.apply(nfc_core::state::Event::Status {
+        text: "运行中".into(),
+        indicator: nfc_core::state::Indicator::Running,
+    });
+    app.tick();
+    if !app.timer_running {
+        return Err("状态为 Running 时计时器应启动".into());
+    }
+    if app.timer_second != 0 {
+        return Err(format!("空闲后启动任务应从零计时，实际 {timer_second}s"));
+    }
+    Ok(())
+}
+
+fn c_card_lost_clears_guidance_without_snapshot() -> Result<(), String> {
+    let mut app = NfcApp::new(nfc_core::state::AppState::new());
+    app.guidance = Some(("旧引导".into(), Vec::new()));
+    app.card_snapshot = None;
+    app.state.card_lost = true;
+    app.tick();
+    if app.guidance.is_some() {
+        return Err("失卡后引导条应被清空".into());
+    }
+    if !app.state.events.iter().any(|e| e.text.contains("读卡失败")) {
+        return Err("失卡清引导应给出一次可见说明".into());
     }
     Ok(())
 }

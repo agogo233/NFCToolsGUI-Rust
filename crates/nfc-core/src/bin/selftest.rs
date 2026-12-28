@@ -217,7 +217,7 @@ fn case_write_uid_and_lock() {
     fs::write(&dump, synth_dump()).unwrap();
     let mut s = e.state();
     let mut dlg = MockDialog::new().with_confirm(true).with_confirm(true);
-    let hex = prepare_write_uid(&mut s, &e.paths, &mut dlg, Some(dump)).expect("应通过");
+    let hex = prepare_write_uid(&mut s, &e.paths, &mut dlg, Some(dump), None).expect("应通过");
     assert_eq!(hex.len(), 32);
     assert_eq!(mfsetuid_args(&hex), vec!["-q".to_string(), hex.clone()]);
 

@@ -247,9 +247,25 @@ fn run_open(req: &OpenDialogRequest) -> Option<PathBuf> {
     if !req.title.is_empty() {
         dlg = dlg.set_title(req.title.clone());
     }
-    dlg = set_dir(dlg, &req.default_path);
+    dlg = set_dir(dlg, &open_start_dir(&req.default_path));
     dlg = add_filters(dlg, &req.filters);
     dlg.pick_file()
+}
+
+/// 打开型对话框的起始目录：默认路径是目录时直接用；是文件时回退到父目录。
+///
+/// 字典文件这类默认路径是“当前选中的文件”，系统打开框应停在它所在目录，
+/// 否则用户每次都要从进程 CWD / 上次目录重新导航。
+fn open_start_dir(default_path: &Path) -> PathBuf {
+    if default_path.is_dir() {
+        default_path.to_path_buf()
+    } else {
+        default_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| default_path.to_path_buf())
+    }
 }
 
 /// 工作线程里的 `save_file`。
@@ -364,6 +380,22 @@ mod tests {
             Some(OsStr::new("")),
             Some(Path::new("/nope"))
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_start_dir_resolves_to_parent_for_file_default() {
+        let dir = std::env::temp_dir().join("nfc-open-start-dir");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("dict.dic");
+        std::fs::write(&file, b"").unwrap();
+        assert_eq!(open_start_dir(&file), dir);
+        let nested = dir.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        assert_eq!(open_start_dir(&nested), nested);
+        let missing_parent = Path::new("/nonexistent-xyz/dict.dic");
+        assert_eq!(open_start_dir(missing_parent), missing_parent);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

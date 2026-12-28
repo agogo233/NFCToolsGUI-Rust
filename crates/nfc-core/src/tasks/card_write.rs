@@ -49,6 +49,8 @@ pub enum WriteFailure {
     /// 转储文件大小非 64 字节倍数（P0 预检，docs/02 §6）：mfclassic 必然失败，
     /// 提前拦下省一次 B6 确认 + 备份读卡。
     BadLayout,
+    /// 用户确认时展示的 block0 与执行前重读到的 block0 不一致（审计批次安全闸）。
+    SourceChanged,
 }
 
 impl WriteFailure {
@@ -58,6 +60,7 @@ impl WriteFailure {
             WriteFailure::ReadFailed => "log_msg_read_dump_file_failed",
             WriteFailure::TooShort => "log_msg_dump_file_too_short",
             WriteFailure::BadLayout => "log_msg_dump_file_bad_layout",
+            WriteFailure::SourceChanged => "log_msg_write_uid_source_changed",
         }
     }
 }
@@ -83,6 +86,18 @@ pub fn uid_cmp_hex(uid_or_block0: &str) -> String {
 pub fn uid_gate(block0_hex: &str) -> Option<String> {
     let head: String = block0_hex.chars().take(8).collect();
     (head.len() == 8 && head.chars().all(|c| c.is_ascii_hexdigit())).then(|| head.to_lowercase())
+}
+
+/// 手机/手环的 block0 缓存是否仍与当前卡身份一致。
+///
+/// `current_uid` 为 `None`（尚未读卡）时不额外拦：此时缓存只能来自本会话的
+/// 读卡号动作，危险由“未读卡”提示承担；已知卡号但 block0 来自另一张卡时，
+/// 写 UID / 写数据扇区必须中止。
+pub fn block0_matches_current_uid(state: &AppState, block0_hex: &str) -> bool {
+    state
+        .current_uid
+        .as_ref()
+        .is_none_or(|uid| uid == &uid_cmp_hex(block0_hex))
 }
 
 /// 写卡源文件预检（P0，docs/02 §6）：非文件 / 空 / 非 64 倍数 → 对应失败原因。
@@ -257,6 +272,7 @@ pub fn prepare_write_uid(
     paths: &Paths,
     dialog: &mut dyn DialogProvider,
     dump_path: Option<PathBuf>,
+    expected_block0: Option<&str>,
 ) -> Result<String, PrepareOutcome> {
     // 文件框默认落在 dumpfiles 目录（dump 的存放处），而非进程 CWD——
     // 后者取决于启动方式，用户得自己翻目录树才能找到自己的卡。
@@ -279,6 +295,14 @@ pub fn prepare_write_uid(
         report_failure(state, WriteFailure::TooShort);
         return Err(PrepareOutcome::Failed {
             reason: WriteFailure::TooShort,
+        });
+    }
+    if expected_block0.is_some_and(|expected| !expected.eq_ignore_ascii_case(&hex)) {
+        // 用户在确认框里看到的是旧文件内容；源文件在确认后被替换时，
+        // 必须中止并让用户重新选择 / 重新确认。
+        report_failure(state, WriteFailure::SourceChanged);
+        return Err(PrepareOutcome::Failed {
+            reason: WriteFailure::SourceChanged,
         });
     }
     if dialog.confirm_danger(&write_uid_confirm(&hex)) {
@@ -665,7 +689,7 @@ mod tests {
         std::fs::write(&p, vec![0x5a; 32]).unwrap();
         let mut s = AppState::new();
         let mut dlg = crate::dialogs::MockDialog::new().with_confirm(true);
-        let hex = prepare_write_uid(&mut s, &paths, &mut dlg, Some(p)).expect("应通过");
+        let hex = prepare_write_uid(&mut s, &paths, &mut dlg, Some(p), None).expect("应通过");
         assert!(s.log_buffer.is_empty(), "成功路径不该报错");
         assert_eq!(hex.len(), 32);
         assert_eq!(dlg.confirm_calls(), 1);
@@ -681,7 +705,7 @@ mod tests {
         std::fs::write(&p, vec![0x5a; 8]).unwrap();
         let mut s = AppState::new();
         let mut dlg = crate::dialogs::MockDialog::new().with_confirm(true);
-        let e = prepare_write_uid(&mut s, &paths, &mut dlg, Some(p)).unwrap_err();
+        let e = prepare_write_uid(&mut s, &paths, &mut dlg, Some(p), None).unwrap_err();
         assert_eq!(
             e,
             PrepareOutcome::Failed {
@@ -703,8 +727,14 @@ mod tests {
         let mut s = AppState::new();
         let mut dlg = crate::dialogs::MockDialog::new().with_confirm(true);
         let paths = Paths::new(&dir);
-        let e = prepare_write_uid(&mut s, &paths, &mut dlg, Some(dir.join("nonexistent.mfd")))
-            .unwrap_err();
+        let e = prepare_write_uid(
+            &mut s,
+            &paths,
+            &mut dlg,
+            Some(dir.join("nonexistent.mfd")),
+            None,
+        )
+        .unwrap_err();
         assert_eq!(
             e,
             PrepareOutcome::Failed {
@@ -725,10 +755,31 @@ mod tests {
         let mut s = AppState::new();
         let mut dlg = crate::dialogs::MockDialog::new().with_confirm(false);
         assert_eq!(
-            prepare_write_uid(&mut s, &paths, &mut dlg, Some(p)).unwrap_err(),
+            prepare_write_uid(&mut s, &paths, &mut dlg, Some(p), None).unwrap_err(),
             PrepareOutcome::Cancelled
         );
         assert!(s.log_buffer.is_empty(), "取消不该报错");
+    }
+
+    #[test]
+    fn prepare_write_uid_rejects_source_change_after_confirm() {
+        let dir = tempdir("pwu-changed");
+        let _guard = TempGuard(dir.clone());
+        let paths = Paths::new(&dir);
+        let p = dir.join("a.mfd");
+        std::fs::write(&p, vec![0x5a; 32]).unwrap();
+        let mut s = AppState::new();
+        let mut dlg = crate::dialogs::MockDialog::new().with_confirm(true);
+        let e = prepare_write_uid(&mut s, &paths, &mut dlg, Some(p), Some("AB".repeat(16)))
+            .unwrap_err();
+        assert_eq!(
+            e,
+            PrepareOutcome::Failed {
+                reason: WriteFailure::SourceChanged
+            }
+        );
+        assert_eq!(dlg.confirm_calls(), 0, "源文件变化不得再弹确认");
+        assert!(s.log_buffer.contains("变化"), "实际: {}", s.log_buffer);
     }
 
     #[test]

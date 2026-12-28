@@ -224,6 +224,10 @@ SAFETY_GUARD_EXTRA = {
     "html_tip_write_uid_mismatch",
     "log_msg_editor_snapshot_removed",
 }
+# 审计修复批次（docs/02 §6.56）：写 UID 确认一致性，源文件在确认后变化时中止。
+AUDIT_2_EXTRA = {
+    "log_msg_write_uid_source_changed",
+}
 # S18 从「上游独有」挪回的 20 个 key：两版共有且文案逐字一致。
 S18_MIGRATED = {
     "dialog_msg_invalid_uid_input",
@@ -435,6 +439,7 @@ def h_i18n() -> None:
         + len(EDITOR_MERGE_EXTRA)
         + len(EDITOR_ERR_VISIBLE_EXTRA)
         + len(SAFETY_GUARD_EXTRA)
+        + len(AUDIT_2_EXTRA)
     )
     check(
         len(keys) == 194 + extras,
@@ -473,6 +478,8 @@ def h_i18n() -> None:
         check(k in keys, f"H zh-CN 含编辑器失败可见 {k}")
     for k in SAFETY_GUARD_EXTRA:
         check(k in keys, f"H zh-CN 含跨卡误写防护 {k}")
+    for k in AUDIT_2_EXTRA:
+        check(k in keys, f"H zh-CN 含审计修复 {k}")
     check(not (REPO / "assets/locales/en.json").exists(), "H 无 en.json（仅中文决策）")
     body = rd(CORE / "src/serial.rs")
     used = set()
@@ -1021,7 +1028,7 @@ def check_s4_m_generic(mf: ModelFiles) -> None:
     # S5 单测数量
     s5_units = sum(rd(CORE / f"src/{f}").count("#[test]")
                    for f in ["data.rs", "dialogs.rs", "tasks/mfoc.rs", "tasks/detect.rs"])
-    check(s5_units == 90, "S5 单测累计 90（含 S6/S11-2/S17/F4 新增 + S19 权限收紧 1 + MFOC_PROBES 1 + 二轮加固 6）", f"实际 {s5_units}")
+    check(s5_units == 92, "S5 单测累计 92（含 S6/S11-2/S17/F4 新增 + S19 权限收紧 1 + MFOC_PROBES 1 + 二轮加固 6 + 审计修复 UID 解析 2）", f"实际 {s5_units}")
     ints = rd(CORE / "tests/integration.rs")
     check(ints.count("#[test]") == 58, "S5+S6/S7 集成测试累计 58", f"实际 {ints.count('#[test]')}")
     check(ints.count("fn s5_") == 14, "S5 新增 14 个集成测试", f"实际 {ints.count('fn s5_')}")
@@ -1079,7 +1086,7 @@ def check_s4_m_generic(mf: ModelFiles) -> None:
     # 测试数
     s6s7_units = sum(rd(CORE / f"src/{f}").count("#[test]")
                      for f in ["tasks/card_write.rs", "tasks/hard_nested.rs", "tasks/dict_test.rs"])
-    check(s6s7_units == 83, "S6/S7 新增 83 个单测（含 S17/S18 增量 + S19 的 uid_prefix/非hex 判定 + found_key 进展判据 + format-card 确认/取消与文案 2 项 + P0 写卡预检/UID 归一化 3 项 + §6.55 的 uid_gate 判据 1 项）", f"实际 {s6s7_units}")
+    check(s6s7_units == 84, "S6/S7 新增 84 个单测（含 S17/S18 增量 + S19 的 uid_prefix/非hex 判定 + found_key 进展判据 + format-card 确认/取消与文案 2 项 + P0 写卡预检/UID 归一化 3 项 + §6.55 的 uid_gate 判据 1 项 + 写 UID 源文件变化 1 项）", f"实际 {s6s7_units}")
     ints2 = rd(CORE / "tests/integration.rs")
     check(ints2.count("#[test]") == 58, "S6/S7 后集成测试 58", f"实际 {ints2.count('#[test]')}")
     check(ints2.count("fn s6_") == 7 and ints2.count("fn s7_") == 4, "S6/S7 新增 11 个集成测试",
@@ -1201,7 +1208,7 @@ def check_s4_m_generic(mf: ModelFiles) -> None:
     # 否则 `"dump-editor-save"` 之类的字符串在 exec 分支里本来就存在，检查会假阳性。
     _hk = (ap[ap.index("fn handle_keys("):ap.index("pub fn connecting_now(")]
            if "fn handle_keys(" in ap else "")
-    check(all(s in _hk for s in ("Key::Escape", "self.confirm = None", "close_topmost")),
+    check(all(s in _hk for s in ("Key::Escape", "self.confirm.take()", "close_topmost")),
           "P1 Esc 取消确认窗 / 关最上层面板")
     check(all(s in _hk for s in ("Key::S", "self.confirm.is_none()", "can_save()",
                                  "dump-editor-save")),
@@ -1224,8 +1231,8 @@ def check_s4_m_generic(mf: ModelFiles) -> None:
     # 按 ("名字", 标识符) 配对计数：标识符不一定以 `c_` 开头
     #（`case_phone_wristband` 就是一条），只数 `c_` 会少算 1 项。
     n_cases = len(re.findall(r'\(\s*\n?\s*"[^"]+",\s*\n?\s*[a-z][a-z0-9_]*\s*,?\s*\n?\s*\)', _vec))
-    check(n_cases == 118,
-          "S9-S19 UI selftest 118 项（107 原有 + P0 失卡清档/UID 不符 2 + P1 打开文件 dirty 确认 1 + P2 写卡源缺失/非法转储无写卡入口 2 + P3 导出判空/门禁前置 2 + 宽档编辑器视口 1 + 写卡安全加固 档案关联/CUID 预检/快照清理 3）",
+    check(n_cases == 121,
+          "S9-S19 UI selftest 121 项（107 原有 + P0 失卡清档/UID 不符 2 + P1 打开文件 dirty 确认 1 + P2 写卡源缺失/非法转储无写卡入口 2 + P3 导出判空/门禁前置 2 + 宽档编辑器视口 1 + 写卡安全加固 档案关联/CUID 预检/快照清理 3 + 审计修复 事件/计时/卡片上下文 3）",
           f"实际 {n_cases}")
 
     # ── S10 dump 三面板 ──────────────────────────────────────────
@@ -1332,8 +1339,8 @@ def check_s4_m_generic(mf: ModelFiles) -> None:
     # selftest
     _vec2 = stf9[stf9.index("vec![") : stf9.index("];", stf9.index("vec!["))]
     n11 = len(re.findall(r'\(\s*\n?\s*"[^"]+",\s*\n?\s*[a-z][a-z0-9_]*\s*,?\s*\n?\s*\)', _vec2))
-    check(n11 == 118,
-          "S11-S19 UI selftest 118 项（107 原有 + P0 失卡清档/UID 不符 2 + P1 打开文件 dirty 确认 1 + P2 写卡源缺失/非法转储无写卡入口 2 + P3 导出判空/门禁前置 2 + 宽档编辑器视口 1 + 写卡安全加固 3）",
+    check(n11 == 121,
+          "S11-S19 UI selftest 121 项（107 原有 + P0 失卡清档/UID 不符 2 + P1 打开文件 dirty 确认 1 + P2 写卡源缺失/非法转储无写卡入口 2 + P3 导出判空/门禁前置 2 + 宽档编辑器视口 1 + 写卡安全加固 3 + 审计修复 3）",
           f"实际 {n11}")
 
     # ── S11-2 系统文件对话框 + 写卡接线 ───────────────────────────
@@ -1446,8 +1453,8 @@ def check_s4_m_generic(mf: ModelFiles) -> None:
     # ④ write-ufuid-uid 的确认框必须显示 block0（用户盲授权 = 安全问题）
     check("write_uid_confirm(&hex).message" in ap,
           "S11-4 write-ufuid-uid 确认正文含 block0 hex")
-    check("ConfirmKind::WriteUid { dump: full }" in ap,
-          "S11-4 WriteUid 载荷是完整路径（engine 要靠它读文件）")
+    check("ConfirmKind::WriteUid {" in ap and "block0: hex.clone()" in ap,
+          "S11-4 WriteUid 载荷带完整路径与确认时展示的 block0")
     # ⑤ 面板 / 中栏编辑器按钮必须走 exec，不能直接 push（编辑器按钮行已迁
     # 中栏 workbench，docs/02 §6.48，故用全 app 源码检查）
     for name in ["open-dict-file", "dump-editor-choose-file", "dump-editor-save",
@@ -1458,8 +1465,9 @@ def check_s4_m_generic(mf: ModelFiles) -> None:
     check("Action::SaveDump{" not in pn,
           "S11-4 面板不得直接 push SaveDump（engine 是 no-op，保存会失效）")
     # ⑥ save-log 的 defaultPath 是裸文件名（原版无 path.join）
-    check('PathBuf::from(format!("NFCTools_log_{}"' in ap and "dumpfiles_dir().join(format!(\"NFCTools_log" not in ap,
-          "S11-4 save-log 默认名不带目录（与 command.js:541 一致）")
+    check("nfc_core::paths::Paths::log_file_name(" in ap
+        and 'dumpfiles_dir().join("NFCTools_log' not in ap,
+          "S11-4 save-log 默认名使用 .txt 裸文件名（§6.56 有意偏离原版裸名）")
     # ⑦ 读卡收尾必须真的落盘（曾完全没接 dump_save，主流程断掉）
     check("mfoc::dump_save" in eng, "S11-4 read-IC 收尾调用 dump_save")
     check("scan_mfoc_uid" in eng and "scan_uid_rolling" in eng,
@@ -1696,8 +1704,8 @@ def check_s4_m_generic(mf: ModelFiles) -> None:
     # 永远停在 true——UI 显示已连接，卡实际读不出来且无任何提示。
     check("self.connected.is_none()" not in ser,
           "S12-8 连接判定不得「判到一次就短路」（stderr 后到时要能纠正）")
-    check("judge_connect(&c.text)" in ser,
-          "S12-8 每块独立判定 opened / unable，与到达顺序无关")
+    check("judge_connect_new(&self.output, prev_len)" in ser,
+          "S12-8 连接握手按累计输出识别跨块标记，后到标记仍可覆盖")
     check("self.connected != Some(v)" in ser,
           "S12-8 仅在结论变化时打日志，不重复刷屏")
     check("fn opened_then_unable_must_not_stay_reported_as_connected" in ser,
@@ -1787,7 +1795,7 @@ def check_s4_m_generic(mf: ModelFiles) -> None:
     # 自动执行提示、文件框等待文案、检测结果“已知/未知”、历史重命名、
     # 控制台按钮悬停说明（§6.28 P1）
     # （docs/02 §6.25 续 / §6.28 / S16 偏离登记）。
-    LOCAL_EXTRA = S8_EXTRA | S11_EXTRA | S12_EXTRA | S15_EXTRA | S16_EXTRA | S17_EXTRA | S18_EXTRA | MFOC_PROBES_EXTRA | LOG_COPY_EXTRA | DUMP_VIEW_EXTRA | PANEL_VALIDATION_EXTRA | NO_PORTAL_EXTRA | REDESIGN_EXTRA | MAXIMIZE_EXTRA | UX_POLISH_EXTRA | AUDIT_FIX_EXTRA | SNAPSHOT_UI_EXTRA
+    LOCAL_EXTRA = S8_EXTRA | S11_EXTRA | S12_EXTRA | S15_EXTRA | S16_EXTRA | S17_EXTRA | S18_EXTRA | MFOC_PROBES_EXTRA | LOG_COPY_EXTRA | DUMP_VIEW_EXTRA | PANEL_VALIDATION_EXTRA | NO_PORTAL_EXTRA | REDESIGN_EXTRA | MAXIMIZE_EXTRA | UX_POLISH_EXTRA | AUDIT_FIX_EXTRA | SNAPSHOT_UI_EXTRA | AUDIT_2_EXTRA
     # 对照原版登记的上游独有 key（原版对拍已退役，此集合作为历史快照保留）：
     # 对应本重写**没有**的功能/结构。搬运这些文案没有意义（没有代码会 t() 它们），
     # 故显式登记为「上游有、我们不做」。若将来真要做对应功能，把 key 从这里挪进
@@ -1855,8 +1863,8 @@ def check_s4_m_generic(mf: ModelFiles) -> None:
           "R i18n key 名不得以标点结尾（疑似误建的新 key）",
           f"{[k for k in i18n_asset if k[-1:] in {':', '.', ',', ' ', '-', '_'}]}")
     # 本地补的 key 数量原本写死在 Rust 测试与此处两处，已漂移过一次。双向钉死。
-    check(len(LOCAL_EXTRA) == 14 + len(S16_EXTRA) + len(S17_EXTRA) + len(S18_EXTRA) + len(MFOC_PROBES_EXTRA) + len(LOG_COPY_EXTRA) + len(DUMP_VIEW_EXTRA) + len(PANEL_VALIDATION_EXTRA) + len(NO_PORTAL_EXTRA) + len(REDESIGN_EXTRA) + len(MAXIMIZE_EXTRA) + len(UX_POLISH_EXTRA) + len(AUDIT_FIX_EXTRA) + len(SNAPSHOT_UI_EXTRA),
-          "R 本地补的 i18n key 恰为 135 个", f"实际 {len(LOCAL_EXTRA)}")
+    check(len(LOCAL_EXTRA) == 14 + len(S16_EXTRA) + len(S17_EXTRA) + len(S18_EXTRA) + len(MFOC_PROBES_EXTRA) + len(LOG_COPY_EXTRA) + len(DUMP_VIEW_EXTRA) + len(PANEL_VALIDATION_EXTRA) + len(NO_PORTAL_EXTRA) + len(REDESIGN_EXTRA) + len(MAXIMIZE_EXTRA) + len(UX_POLISH_EXTRA) + len(AUDIT_FIX_EXTRA) + len(SNAPSHOT_UI_EXTRA) + len(AUDIT_2_EXTRA),
+          "R 本地补的 i18n key 恰为 136 个", f"实际 {len(LOCAL_EXTRA)}")
     cd = rd(CORE / "src/command.rs")
     # rustfmt 会把字段拆成多行，故用 DOTALL 匹配整个结构体字面量
     specs = re.findall(

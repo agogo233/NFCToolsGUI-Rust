@@ -50,7 +50,10 @@ pub fn list(dir: &Path) -> Vec<String> {
         // 但那些名字不以 .mfd 结尾，故实际被 filter 排除）
         .filter(|e| e.path().is_file())
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.ends_with(&format!(".{DUMP_EXT}")))
+        .filter(|n| {
+            n.to_ascii_lowercase()
+                .ends_with(&format!(".{}", DUMP_EXT.to_ascii_lowercase()))
+        })
         .collect();
     names.sort();
     names
@@ -91,6 +94,10 @@ pub fn rename(dir: &Path, old: &str, new: &str) -> Result<PathBuf, DumpFileError
         return Err(DumpFileError::BadName(new.to_owned()));
     }
     let (from, to) = (dir.join(old), dir.join(new));
+    // 同名视为无操作；不同名且目标已存在时拒绝，避免 Unix 上静默覆盖旧转储。
+    if old != new && to.exists() {
+        return Err(DumpFileError::TargetExists(new.to_string()));
+    }
     std::fs::rename(&from, &to).map_err(|e| DumpFileError::Io {
         name: old.to_owned(),
         source: e,
@@ -161,6 +168,8 @@ fn is_windows_reserved(name: &str) -> bool {
 pub enum DumpFileError {
     /// 名字含路径分隔符或为空，拒绝操作。
     BadName(String),
+    /// 目标文件已存在，禁止静默覆盖。
+    TargetExists(String),
     Io {
         name: String,
         source: std::io::Error,
@@ -171,6 +180,7 @@ impl std::fmt::Display for DumpFileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DumpFileError::BadName(n) => write!(f, "非法文件名: {n}"),
+            DumpFileError::TargetExists(n) => write!(f, "目标文件已存在: {n}"),
             DumpFileError::Io { name, source } => write!(f, "{name}: {source}"),
         }
     }
@@ -297,6 +307,23 @@ mod tests {
             rename(d.path(), "ghost.mfd", "x.mfd"),
             Err(DumpFileError::Io { .. })
         ));
+    }
+
+    #[test]
+    fn rename_refuses_to_overwrite_an_existing_file() {
+        let d = TempDir::new("ren-overwrite");
+        d.write("old.mfd");
+        d.write("new.mfd");
+        let e = rename(d.path(), "old.mfd", "new.mfd").unwrap_err();
+        assert!(matches!(e, DumpFileError::TargetExists(_)));
+        assert_eq!(list(d.path()), vec!["new.mfd", "old.mfd"]);
+    }
+
+    #[test]
+    fn list_includes_uppercase_mfd_files() {
+        let d = TempDir::new("upper-mfd");
+        d.write("A.MFD");
+        assert_eq!(list(d.path()), vec!["A.MFD".to_string()]);
     }
 
     #[test]

@@ -393,7 +393,9 @@ fn editor_body(ui: &mut Ui, app: &mut NfcApp, stacked: bool) {
     // 字节视图改用显示缓存 + 独立控件 id（docs/02 §6.40）：缓存里是
     // 「用户上次打出来的原文」，下一帧原样画回去，egui 的光标才不会
     // 每次击键后跳回行首。
-    let editor_is_1k = app.forms.editor.sectors.len() == 16;
+    // Mini(320B, 5 组) 与 1K(1024B, 16 组) 都是 4 块小扇区布局；值块
+    // 识别按同一启发式处理，4K 大扇区不套用。
+    let editor_is_1k = matches!(app.forms.editor.sectors.len(), 5 | 16);
     let in_byte = app.forms.editor.view_mode == ViewMode::Byte;
     let mut byte_view_buf = if in_byte {
         app.forms.editor.byte_view.clone()
@@ -410,7 +412,8 @@ fn editor_body(ui: &mut Ui, app: &mut NfcApp, stacked: bool) {
             app.forms.editor.load_error = None;
         }
         let check_lines = dumpcheck::check_report(&app.forms.editor.sectors);
-        check_report_box(ui, paint, &check_lines);
+        let problem_lines = dumpcheck::problem_lines(&app.forms.editor.sectors);
+        check_report_box(ui, paint, &check_lines, &problem_lines);
     } else {
         // 宽档：编辑器高度固定，滚动区必须给底部「文件条 + 按钮行」预留高度
         // （最多两行 ≈ 120px），否则吃掉全部剩余高度，把 footer 排到面板
@@ -424,7 +427,8 @@ fn editor_body(ui: &mut Ui, app: &mut NfcApp, stacked: bool) {
             .show(ui, |ui| {
                 let dirty = sector_edit_rows(ui, app, editor_is_1k, in_byte, &mut byte_view_buf);
                 let check_lines = dumpcheck::check_report(&app.forms.editor.sectors);
-                check_report_box(ui, paint, &check_lines);
+                let problem_lines = dumpcheck::problem_lines(&app.forms.editor.sectors);
+                check_report_box(ui, paint, &check_lines, &problem_lines);
                 dirty
             });
         if inner.inner {
@@ -445,7 +449,12 @@ fn editor_body(ui: &mut Ui, app: &mut NfcApp, stacked: bool) {
 /// 这里**每帧按当前 `sectors` 实时计算**（调用方传结果），不缓存「上次点
 /// 按钮的结果」：编辑内容一变结论就变，缓存反而会让用户看到过期结论。
 /// 代价是每帧一次 O(卡容量) 的纯计算，对 1K/4K 可忽略。
-fn check_report_box(ui: &mut Ui, paint: crate::theme_ui::Paint, lines: &[String]) {
+fn check_report_box(
+    ui: &mut Ui,
+    paint: crate::theme_ui::Paint,
+    lines: &[String],
+    problems: &[String],
+) {
     if lines.is_empty() {
         return;
     }
@@ -456,8 +465,8 @@ fn check_report_box(ui: &mut Ui, paint: crate::theme_ui::Paint, lines: &[String]
         .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
             for line in lines {
-                // 以「!」开头的问题行用危险色，其余（值块 / 未发现）正常色
-                let color = if line.starts_with('!') {
+                // 问题行用危险色；值块提示与「全部正常」保持普通色。
+                let color = if problems.contains(line) {
                     paint.color(paint.danger)
                 } else {
                     paint.color(paint.text)

@@ -365,12 +365,12 @@ impl NfcApp {
         if !self.state.card_lost {
             return;
         }
-        if self.card_snapshot.is_none() {
-            return;
-        }
+        let had_context = self.card_snapshot.is_some() || self.guidance.is_some();
         self.card_snapshot = None;
         self.guidance = None;
-        self.push_event(EventKind::Error, &t("log_msg_read_failed_context_reset"));
+        if had_context {
+            self.push_event(EventKind::Error, &t("log_msg_read_failed_context_reset"));
+        }
     }
 
     /// 派发单个动作：预置本次批准 → dispatch → 清空批准。
@@ -526,7 +526,10 @@ impl NfcApp {
                         // 写 UFUID 覆盖 0 块：挂 B6 随机码门槛。
                         self.confirm = Some(
                             dialogs_ui::ConfirmModal::new(
-                                dialogs_ui::ConfirmKind::WriteUid { dump: full },
+                                dialogs_ui::ConfirmKind::WriteUid {
+                                    dump: full.clone(),
+                                    block0: hex.clone(),
+                                },
                                 &dialogs_ui::danger_title(),
                                 nfc_core::tasks::card_write::write_uid_confirm(&hex).message,
                             )
@@ -690,8 +693,8 @@ impl NfcApp {
                 self.push_approved(Action::WithArg("write-IC", dump));
                 false
             }
-            dialogs_ui::ConfirmKind::WriteUid { dump } => {
-                self.push_approved(Action::WithArg("write-ufuid-uid", dump));
+            dialogs_ui::ConfirmKind::WriteUid { dump, block0 } => {
+                self.push_approved(Action::WriteUid { dump, block0 });
                 false
             }
             dialogs_ui::ConfirmKind::Lock => {
@@ -832,6 +835,9 @@ impl NfcApp {
     pub fn apply(&mut self, e: Event) {
         match e {
             Event::Guidance { text, buttons } => {
+                // 若 core 侧暂存了同一条引导（生产路径经 `state.apply`），
+                // 先取走避免下一帧 `tick` 再消费一次。
+                self.state.take_pending_guidance();
                 self.guidance = Some((
                     text,
                     buttons
@@ -854,12 +860,9 @@ impl NfcApp {
                 }
                 self.on_dump_saved_ui(path);
             }
-            Event::Status { indicator, .. } => {
-                // index.js:28 — running 启计时；free / error 停计时
-                match indicator {
-                    Indicator::Running => self.timer_running = true,
-                    Indicator::Free | Indicator::Error => self.reset_timer(true),
-                }
+            Event::Status { text, indicator } => {
+                self.state.apply(Event::Status { text, indicator });
+                self.sync_timer_from_status(Instant::now());
             }
             other => self.state.apply(other),
         }
@@ -880,6 +883,32 @@ impl NfcApp {
     pub fn reset_timer(&mut self, _from_main: bool) {
         self.timer_running = false;
         self.timer_second = 0;
+        self.last_tick = Instant::now();
+    }
+
+    /// 按 `state.status.indicator` 同步计时器（`index.js:28` 的 running / free / error）。
+    fn sync_timer_from_status(&mut self, now: Instant) {
+        if matches!(
+            self.state.status.indicator,
+            nfc_core::state::Indicator::Running
+        ) {
+            if !self.timer_running {
+                self.timer_running = true;
+                self.timer_second = 0;
+                self.last_tick = now;
+            } else if now.duration_since(self.last_tick) >= TICK {
+                let elapsed = now.duration_since(self.last_tick).as_secs();
+                self.timer_second += elapsed.max(1) as u32;
+                self.last_tick = now;
+            }
+        } else if self.timer_running {
+            self.reset_timer(true);
+        }
+    }
+
+    /// selftest 专用：把上次计时起点拨到指定时刻（不 sleep 也能测空闲跳秒）。
+    pub(crate) fn set_last_tick_for_test(&mut self, now: Instant) {
+        self.last_tick = now;
     }
 
     /// 本帧是否需要拦截系统关窗请求。纯决策，便于自检覆盖（不碰 egui）。
@@ -987,7 +1016,10 @@ impl NfcApp {
             return;
         }
         if self.confirm.is_some() {
-            self.confirm = None;
+            // Esc 与「取消」等价：走统一清理，删除写卡快照副本、清挂起载入等。
+            if let Some(m) = self.confirm.take() {
+                self.on_confirm_result(m, false);
+            }
             return;
         }
         // 面板按 `Panel::ALL` 顺序绘制，最后画的在最上层，故只关最上层那一个。
@@ -1008,6 +1040,17 @@ impl NfcApp {
         self.sync_task_flags();
         self.sync_card_context();
 
+        // 引擎在 `pump` 期间写入的引导（如未知密钥检测）在这里交给 UI。
+        if let Some((text, buttons)) = self.state.take_pending_guidance() {
+            self.guidance = Some((
+                text,
+                buttons
+                    .into_iter()
+                    .map(|(action, label)| (action, label, None))
+                    .collect(),
+            ));
+        }
+
         // S11-2：系统文件框在别的线程上阻塞着，这里每帧收一次结果。
         while let Some(reply) = self.dialogs_host.poll() {
             self.on_file_reply(reply);
@@ -1018,12 +1061,7 @@ impl NfcApp {
         self.pump_pending_save();
 
         let now = Instant::now();
-        if self.timer_running && now.duration_since(self.last_tick) >= TICK {
-            // 落后多帧时补齐，避免卡顿后计时漂移
-            let elapsed = now.duration_since(self.last_tick).as_secs();
-            self.timer_second += elapsed.max(1) as u32;
-            self.last_tick = now;
-        }
+        self.sync_timer_from_status(now);
         if now.duration_since(self.last_hotplug) >= HOTPLUG_INTERVAL {
             self.pending.push(Action::ScanUsb);
             self.last_hotplug = now;
@@ -1680,8 +1718,9 @@ impl NfcApp {
             // 过滤器 txt。日志内容先快照存住——弹窗是异步的，
             // 等它回来时缓冲区可能已被追加。
             "save-log" => {
-                let default =
-                    PathBuf::from(format!("NFCTools_log_{}", nfc_core::paths::timestamp()));
+                let default = PathBuf::from(nfc_core::paths::Paths::log_file_name(
+                    &nfc_core::paths::timestamp(),
+                ));
                 // 先弹框、**投递成功才**快照：`save_file_for` 在无桌面门户时
                 // 会早退（不投递任何请求）。若先赋 `log_pending`，那份快照就
                 // 永远没人取——等到用户下次成功保存时，写下去的会是**上一次**
@@ -1762,6 +1801,11 @@ impl NfcApp {
             // command.js:491-495 / command.js:409：交给操作系统打开
             "open-dump-folder" | "open-history-keys" => {
                 let target = if name == "open-history-keys" {
+                    // 首次运行时 `keys.txt` 尚未被任务创建；直接让操作系统打开
+                    // 不存在的文件会失败，故先确保空文件存在。
+                    if let Err(e) = nfc_core::tasks::detect::check_key_file_exists(&self.paths) {
+                        self.push_event(EventKind::Error, &format!("无法准备密钥文件: {e}"));
+                    }
                     self.paths.keys_file()
                 } else {
                     self.paths.dumpfiles_dir()

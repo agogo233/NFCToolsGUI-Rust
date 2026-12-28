@@ -1100,7 +1100,7 @@ fn s6_write_uid_chain_reads_block0_and_confirms() {
     fs::write(&dump, vec![0xab; 32]).unwrap();
     let mut s = AppState::new();
     let mut dlg = MockDialog::new().with_confirm(true);
-    let hex = prepare_write_uid(&mut s, &paths, &mut dlg, Some(dump)).expect("应通过");
+    let hex = prepare_write_uid(&mut s, &paths, &mut dlg, Some(dump), None).expect("应通过");
     assert!(block0_is_valid(&hex));
     assert_eq!(mfsetuid_args(&hex), vec!["-q".to_string(), hex.clone()]);
     // 确认框正文必须含即将写入的 block0
@@ -1114,7 +1114,7 @@ fn s6_write_uid_short_dump_is_rejected_before_confirm() {
     fs::write(&dump, vec![0xab; 4]).unwrap();
     let mut s = AppState::new();
     let mut dlg = MockDialog::new().with_confirm(true);
-    let e = prepare_write_uid(&mut s, &paths, &mut dlg, Some(dump)).unwrap_err();
+    let e = prepare_write_uid(&mut s, &paths, &mut dlg, Some(dump), None).unwrap_err();
     assert_eq!(
         e,
         PrepareOutcome::Failed {

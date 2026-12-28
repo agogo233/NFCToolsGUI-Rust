@@ -16,8 +16,9 @@ use crate::i18n::t;
 use crate::model::dump::{self, Sector};
 use crate::model::hex;
 
-/// 工具认可的卡容量（字节）。`dumpTools.js:13` 的 `VALID_SIZES`。
-pub const VALID_SIZES: [usize; 3] = [1024, 2048, 4096];
+/// 应用认可的卡容量（字节）：原版 `dumpTools.js:13` 的 1K/2K/4K，
+/// 重写补齐 MIFARE Mini(320B)（docs/02 §6 偏离登记；512 等仍拒绝）。
+pub const VALID_SIZES: [usize; 4] = [320, 1024, 2048, 4096];
 /// 修复访问位时写回的目标值。`dumpTools.js:16` 的 `FIX_ACCESS_BYTES`。
 pub const FIX_ACCESS_BYTES: [u8; 3] = [0xff, 0x07, 0x80];
 
@@ -311,7 +312,8 @@ pub fn is_value_block(line: &str) -> bool {
 }
 
 /// 扇区里含值块的数据块行下标（`dumpTools.js` 语义：块 0 与尾块不算数据块，
-/// 扇区 0 的块 0 是厂商块）。仅对 1K 卡返回（组号 == 扇区号，渲染对齐简单）。
+/// 扇区 0 的块 0 是厂商块）。对 Mini / 1K 这类 4 块小扇区布局返回
+/// （组号 == 扇区号，渲染对齐简单）；4K 大扇区不套用该启发式。
 pub fn value_block_lines(group_index: usize, sectors: &[Sector], is_1k: bool) -> Vec<usize> {
     if !is_1k {
         return Vec::new();
@@ -408,9 +410,8 @@ pub fn check_report(sectors: &[Sector]) -> Vec<String> {
         Err(fatal) => return fatal.iter().map(issue_text).collect(),
     };
     let mut lines: Vec<String> = issues.iter().map(issue_text).collect();
-    // 值块提示（1K 卡才标：编辑器按 4 块一组渲染，组号 == 扇区号）。
-    // 与上面的问题列表**独立收集**，不再以 `lines.is_empty()` 为前提。
-    let is_1k = sectors.len() == 16;
+    // 值块提示：Mini(5 组) 与 1K(16 组) 都是 4 块小扇区，组号 == 扇区号。
+    let is_1k = matches!(sectors.len(), 5 | 16);
     for g in 0..sectors.len() {
         if !value_block_lines(g, sectors, is_1k).is_empty() {
             lines.push(format!(
@@ -606,6 +607,22 @@ mod tests {
                 detail: String::new()
             }]
         );
+    }
+
+    #[test]
+    fn mini_320_layout_is_accepted() {
+        let mut bytes = vec![0u8; 320];
+        for s in 0..5 {
+            let t = (s * 4 + 3) * 16;
+            bytes[t..t + 6].copy_from_slice(&[0xff; 6]);
+            bytes[t + 6..t + 10].copy_from_slice(&[0xff, 0x07, 0x80, 0x69]);
+            bytes[t + 10..t + 16].copy_from_slice(&[0xff; 6]);
+        }
+        let s = dump::to_sector_lines(&bytes).unwrap();
+        assert_eq!(s.len(), 5);
+        assert!(check(&s).unwrap().is_empty());
+        let keys = key_dict(&s);
+        assert_eq!(keys.len(), 5 * 2);
     }
 
     #[test]

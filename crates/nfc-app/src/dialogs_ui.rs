@@ -32,8 +32,9 @@ use nfc_core::i18n::t;
 pub enum ConfirmKind {
     /// `write-IC`：写卡。已预先选好源 dump。
     WriteDump { dump: String },
-    /// `write-ufuid-uid`：已预先选好 dump，block0 hex 由 engine 重读后拼进确认。
-    WriteUid { dump: String },
+    /// `write-ufuid-uid`：已预先选好 dump，block0 hex 由 app 读出并展示；
+    /// 确认时把已展示值带回 engine，执行前比对，防文件在确认后被替换。
+    WriteUid { dump: String, block0: String },
     /// `lock-ufuid`：锁死卡片的 UFUID。
     Lock,
     /// `delete-dump`：删除若干转储。

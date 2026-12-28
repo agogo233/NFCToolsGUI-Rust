@@ -147,6 +147,7 @@
     "log_msg_dump_empty_not_saved": "未读到卡内容，未保存文件",
     "log_msg_dump_file_too_short": "转储文件太短，无法读取0块",
     "log_msg_dump_file_bad_layout": "转储文件无效（大小非 64 字节倍数），无法写卡",
+    "log_msg_write_uid_source_changed": "转储文件在确认后发生变化，已取消写入，请重新确认",
     "log_msg_error": "### 运行出错 ###",
     "log_msg_file_already_saved_to": "已保存到",
     "log_msg_finished": "### 运行完毕 ###",

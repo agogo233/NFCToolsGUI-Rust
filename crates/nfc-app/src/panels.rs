@@ -645,6 +645,14 @@ fn commit_rename(dir: &std::path::Path, old: &str, new: &str, app: &mut NfcApp) 
             if app.forms.editor.file_name.as_deref() == Some(old) {
                 app.forms.editor.file_name = Some(new.clone());
             }
+            if let Some(snap) = app.card_snapshot.as_mut() {
+                if snap.file_name == old {
+                    snap.file_name = new.clone();
+                    snap.dump_arg = dir.join(&new).to_string_lossy().into_owned();
+                }
+            }
+            app.state
+                .apply(Event::DictHistory(nfc_core::dumpfiles::list(dir)));
             app.state.apply(Event::Log(format!("\n{old} → {new}\n")));
         }
         Err(e) => app.push_event(EventKind::Error, &e.to_string()),
@@ -1265,7 +1273,11 @@ fn about(ui: &mut Ui) -> bool {
 /// 卡号（block0）由「读取卡号」缓存进 `state.phw.block0`，两个写按钮据此启用。
 fn phone_wristband(ui: &mut Ui, app: &mut NfcApp) -> bool {
     let card_no = app.state.phw.block0.as_deref().unwrap_or("--").to_owned();
-    let has_block0 = app.state.phw.block0.is_some();
+    let has_block0 = app.state.phw.block0.is_some()
+        && nfc_core::tasks::card_write::block0_matches_current_uid(
+            &app.state,
+            app.state.phw.block0.as_deref().unwrap_or(""),
+        );
     let paint = app.paint();
     let primary = paint.color(paint.primary);
     let text_inverse = paint.color(paint.text_inverse);
@@ -1491,8 +1503,9 @@ pub fn registry_dump_for(dump_dir: &std::path::Path, uid: &str) -> Option<String
         return None;
     }
     nfc_core::dumpfiles::list(dump_dir).into_iter().find(|f| {
-        f.trim_end_matches(".mfd")
-            .split_once('_')
+        let lower = f.to_ascii_lowercase();
+        let stem = lower.strip_suffix(".mfd").unwrap_or(&lower);
+        stem.split_once('_')
             .is_some_and(|(uid_part, _)| uid_part.eq_ignore_ascii_case(uid))
     })
 }

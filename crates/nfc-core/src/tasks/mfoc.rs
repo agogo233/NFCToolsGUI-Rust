@@ -225,8 +225,10 @@ pub fn mfoc_args(paths: &Paths, extra: &[String], probes: u32) -> Vec<String> {
 /// 到下一个换行为止，非空白字符封顶 [`UID_MAX_HEX`]（14，兼容 7 字节卡号），
 /// 行内空白容忍。文件名前缀与原版在常见格式（同行、单换行折行）下完全一致。
 pub const MARKER_UID_NFCID: &str = "UID (NFCID1):";
-/// `MARKER_UID_NFCID` 的字节长度，原版的 `i += 14` 即此。
-const MARKER_UID_NFCID_LEN: usize = 14;
+/// 标记之后要跳过的字符数：原版 `i += 14` 跳过标记与一个前导字符。
+/// 注意它不是标记长度（标记本身为 13），故切片必须用安全访问，
+/// 标记恰好位于字符串末尾时不能 panic。
+const MARKER_UID_NFCID_SKIP: usize = 14;
 /// UID 非空白字符上限（4 字节 = 8 hex，7 字节 = 14 hex，封顶 14）。
 const UID_MAX_HEX: usize = 14;
 /// 每次匹配最多扫描的字符数（防整块无换行输出时的无界扫描）。
@@ -236,7 +238,9 @@ const UID_SCAN_CAP: usize = 128;
 pub fn take_uid(text: &str) -> Option<String> {
     let mut found = None;
     for (idx, _) in text.match_indices(MARKER_UID_NFCID) {
-        let rest = &text[idx + MARKER_UID_NFCID_LEN..];
+        let Some(rest) = text.get(idx + MARKER_UID_NFCID_SKIP..) else {
+            continue;
+        };
         let mut hex = String::new();
         let mut non_ws = 0usize;
         let mut started = false;
@@ -284,10 +288,11 @@ pub fn scan_uid_rolling(buf: &mut String, text: &str) -> Option<String> {
     let done = match &found {
         Some(uid) => {
             uid.len() >= UID_MAX_HEX
-                || buf[buf
+                || buf
                     .rfind(MARKER_UID_NFCID)
-                    .map_or(0, |i| i + MARKER_UID_NFCID_LEN)..]
-                    .contains('\n')
+                    .map(|i| i + MARKER_UID_NFCID_SKIP)
+                    .and_then(|start| buf.get(start..))
+                    .is_some_and(|rest| rest.contains('\n'))
         }
         None => false,
     };
@@ -834,6 +839,22 @@ mod tests {
         // 标记后紧跟中文字符：按字节切不能切进 UTF-8 中间
         let out = "UID (NFCID1): 卡片读取完成";
         let _ = take_uid(out);
+    }
+
+    #[test]
+    fn take_uid_marker_at_end_does_not_panic() {
+        assert_eq!(take_uid(MARKER_UID_NFCID), None);
+        assert_eq!(take_uid(&format!("{MARKER_UID_NFCID}")), None);
+    }
+
+    #[test]
+    fn scan_uid_rolling_marker_at_chunk_end_does_not_panic() {
+        let mut buf = String::new();
+        assert_eq!(scan_uid_rolling(&mut buf, MARKER_UID_NFCID), None);
+        assert_eq!(
+            scan_uid_rolling(&mut buf, "a1b2c3d4\n"),
+            Some("a1b2c3d4".to_string())
+        );
     }
 
     // ---------------------------------------------------------- scan_uid_rolling
